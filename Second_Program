@@ -1,0 +1,357 @@
+"
+The program accepts a single stock ticker, charts its historical prices and moving averages over a one-year period, 
+and calculates key financial metrics, including daily and annual volatility, total return, and the Sharpe ratio.
+This example displays the analysis for NVIDIA.
+"
+
+import math
+import statistics
+from datetime import date, datetime, timezone, timedelta
+
+import pygame
+from massive import RESTClient
+
+pygame.init()
+
+client = RESTClient(api_key="Api Key")
+
+# User input
+Num_of_Stocks = int(input("Number of Stocks: "))
+
+stocks = []
+
+if Num_of_Stocks == 1:
+    Stock_Name = input("Stock: ").upper()
+    stocks = [stock.strip() for stock in Stock_Name.split(",") if stock.strip()]
+else:
+    Stock_Name = input("Stocks (separated by commas): ").upper()
+    stocks = [stock.strip() for stock in Stock_Name.split(",") if stock.strip()]
+
+Num_of_Stocks = len(stocks)
+
+if Num_of_Stocks == 0:
+    raise ValueError("You must enter at least one stock.")
+
+Start_Date = "2025-11-03"
+End_Date = "2026-11-03"
+
+start = date.fromisoformat(Start_Date)
+end = date.fromisoformat(End_Date)
+
+if start >= end:
+    raise ValueError("End date must be after start date.")
+
+# Stock colors
+colors = [
+    (255, 80, 80),
+    (50, 100, 255),
+    (50, 180, 80),
+    (200, 100, 255),
+    (255, 165, 0),
+    (0, 180, 180),
+    (200, 50, 150),
+    (100, 100, 100)
+]
+
+
+# Find the highest and lowest prices
+def gety(data):
+    low = data[0]
+    high = data[0]
+
+    for x in data:
+        if low > x:
+            low = x
+        if high < x:
+            high = x
+
+    return low, high
+
+
+# Calculate Sharpe ratio
+def sharpRatio(data):
+    returns = []
+
+    for i in range(1, len(data)):
+        if data[i - 1] == 0:
+            return None
+
+        daily_return = (data[i] - data[i - 1]) / data[i - 1]
+        returns.append(daily_return)
+
+    if len(returns) < 2:
+        return None
+
+    average = statistics.mean(returns)
+    deviation = statistics.stdev(returns)
+
+    risk_free_rate = 0.04
+
+    if deviation == 0:
+        return None
+
+    sharpe = ((average - risk_free_rate / 252) / deviation) * math.sqrt(252)
+
+    return sharpe
+
+
+def format_sharpe(value):
+    if value is None:
+        return "N/A"
+    return f"{value:.2f}"
+
+
+# Get stock prices and dates
+all_prices = []
+all_dates = []
+valid_stocks = []
+
+for ticker in stocks:
+
+    aggs = client.list_aggs(
+        ticker=ticker,
+        multiplier=1,
+        timespan="day",
+        from_=Start_Date,
+        to=End_Date,
+        sort="asc",
+        limit=50000
+    )
+
+    prices = []
+    dates = []
+
+    for a in aggs:
+        prices.append(a.close)
+
+        stock_date = datetime.fromtimestamp(
+            a.timestamp / 1000,
+            tz=timezone.utc
+        ).date()
+
+        dates.append(stock_date)
+
+    if len(prices) >= 3:
+        all_prices.append(prices)
+        all_dates.append(dates)
+        valid_stocks.append(ticker)
+    else:
+        print("Not enough data for:", ticker)
+
+stocks = valid_stocks
+Num_of_Stocks = len(stocks)
+
+if Num_of_Stocks == 0:
+    raise ValueError("No stocks have enough data.")
+
+# Get Sharpe ratios for each stock
+sharpe_ratios = []
+
+for prices in all_prices:
+    sharpe_ratios.append(sharpRatio(prices))
+
+# Find the overall price range
+combined_prices = []
+
+for prices in all_prices:
+    combined_prices.extend(prices)
+
+Recived_data = gety(combined_prices)
+
+diffrenece = Recived_data[1] - Recived_data[0]
+padding = diffrenece * 0.05
+
+if padding == 0:
+    padding = 1
+
+high = Recived_data[1] + padding
+low = Recived_data[0] - padding
+
+diffrenece = high - low
+
+# Graph settings
+CHART_LEFT = 80
+CHART_TOP = 10
+CHART_WIDTH = 710
+CHART_HEIGHT = 510
+
+DATA_LEFT = 90
+DATA_WIDTH = 690
+
+total_days = (end - start).days
+
+
+# Convert dates into x coordinates
+def date_to_x(stock_date):
+    days_from_start = (stock_date - start).days
+    return DATA_LEFT + (days_from_start / total_days) * DATA_WIDTH
+
+
+# Convert prices and dates into points
+def to_points(prices, dates):
+    points = []
+
+    for i in range(len(prices)):
+        price = prices[i]
+        stock_date = dates[i]
+
+        x = date_to_x(stock_date)
+
+        y = CHART_TOP + (
+            (high - price) / diffrenece
+        ) * CHART_HEIGHT
+
+        points.append((int(x), int(y)))
+
+    return points
+
+
+all_points = []
+
+for i in range(Num_of_Stocks):
+    points = to_points(all_prices[i], all_dates[i])
+    all_points.append(points)
+
+font = pygame.font.Font(None, 15)
+font2 = pygame.font.Font(None, 24)
+
+extra_rows = math.ceil(Num_of_Stocks / 4)
+window_height = max(600, 570 + extra_rows * 30)
+
+screen = pygame.display.set_mode((800, window_height))
+pygame.display.set_caption("Stock Comparison - Shared Timeline")
+
+running = True
+clock = pygame.time.Clock()
+
+# Main loop
+while running:
+
+    for event in pygame.event.get():
+        if event.type == pygame.QUIT:
+            running = False
+
+    screen.fill((230, 230, 230))
+
+    # Graph background
+    pygame.draw.rect(
+        screen,
+        (255, 255, 255),
+        (CHART_LEFT, CHART_TOP, CHART_WIDTH, CHART_HEIGHT)
+    )
+
+    # Draw price labels and grid lines
+    for k in range(13):
+
+        Y = CHART_TOP + k * (CHART_HEIGHT / 12)
+
+        printer = k * (diffrenece / 12)
+        placeGolder = str(round(high - printer, 2))
+
+        text = font.render(
+            placeGolder + " $", True, (0, 0, 0)
+        )
+
+        text_y = Y - text.get_height() / 2
+        text_x = 75 - text.get_width()
+
+        if k == 0:
+            text_y += 4
+
+        screen.blit(text, (int(text_x), int(text_y)))
+
+        pygame.draw.line(
+            screen,
+            (210, 210, 210),
+            (CHART_LEFT, Y),
+            (CHART_LEFT + CHART_WIDTH, Y),
+            1
+        )
+
+    # Draw dates and vertical lines
+    for k in range(13):
+
+        fraction = k / 12
+
+        X = DATA_LEFT + fraction * DATA_WIDTH
+
+        tick_date = start + timedelta(
+            days=round(fraction * total_days)
+        )
+
+        date_label = tick_date.strftime("%b %y")
+
+        text = font.render(
+            date_label, True, (0, 0, 0)
+        )
+
+        label_x = X - text.get_width() / 2
+        label_x = max(
+            CHART_LEFT,
+            min(CHART_LEFT + CHART_WIDTH - text.get_width(), label_x)
+        )
+
+        screen.blit(text, (int(label_x), 520))
+
+        pygame.draw.line(
+            screen,
+            (210, 210, 210),
+            (X, CHART_TOP),
+            (X, CHART_TOP + CHART_HEIGHT),
+            1
+        )
+
+    # Draw each stock
+    for i in range(Num_of_Stocks):
+
+        points = all_points[i]
+        color = colors[i % len(colors)]
+
+        pygame.draw.lines(
+            screen,
+            color,
+            False,
+            points,
+            2
+        )
+
+        # Mark the first and last points
+        for x, y in (points[0], points[-1]):
+            pygame.draw.circle(
+                screen,
+                color,
+                (int(x), int(y)),
+                5
+            )
+
+    # Graph outline
+    pygame.draw.rect(
+        screen,
+        (190, 190, 190),
+        (CHART_LEFT, CHART_TOP, CHART_WIDTH, CHART_HEIGHT),
+        2
+    )
+
+    # Display Sharpe ratios
+    for i in range(Num_of_Stocks):
+
+        color = colors[i % len(colors)]
+
+        sharpe_text = font2.render(
+            stocks[i] + ": " + format_sharpe(sharpe_ratios[i]),
+            True,
+            color
+        )
+
+        column = i % 4
+        row = i // 4
+
+        x = 30 + column * 195
+        y = 570 + row * 30
+
+        screen.blit(sharpe_text, (x, y))
+
+    pygame.display.flip()
+    clock.tick(60)
+
+pygame.quit()
