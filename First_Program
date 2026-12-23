@@ -1,0 +1,443 @@
+"
+The program accepts the number of stocks to compare and their ticker symbols.
+It then charts their historical prices over a one-year period, assigns each stock a unique color, and displays its calculated Sharpe ratio.
+"
+
+import pygame
+import math
+import statistics
+from massive import RESTClient
+from datetime import date, datetime, timezone, timedelta
+
+pygame.init()
+
+client = RESTClient(api_key="Api Key")
+
+# Date range and stock
+Start_Date = "2025-11-03"
+End_Date = "2026-11-03"
+start = date.fromisoformat(Start_Date)
+end = date.fromisoformat(End_Date)
+
+ticker = "NVDA"
+
+# Get stock data
+aggs = client.list_aggs(
+    ticker=ticker,
+    multiplier=1,
+    timespan="day",
+    from_=Start_Date,
+    to=End_Date,
+    sort="asc",
+    limit=50000
+)
+
+screen = pygame.display.set_mode((1510, 570))
+font = pygame.font.SysFont(None, 18)
+
+# Graph settings
+CHART_LEFT = 80
+CHART_TOP = 10
+CHART_WIDTH = 710
+CHART_HEIGHT = 500
+
+DATA_LEFT = CHART_LEFT + 10
+DATA_WIDTH = CHART_WIDTH - 20
+
+total_days = (end - start).days
+
+Num_of_Stocks = 1
+colors = [(0, 100, 255)]
+
+data = list(aggs)
+prices = [a.close for a in data]
+
+high = max(prices) * 1.05
+low = min(prices) * 0.95
+difference = high - low
+
+all_points = []
+points = []
+
+# Convert stock data into points
+for a in data:
+    current_date = datetime.fromtimestamp(
+        a.timestamp / 1000, timezone.utc
+    ).date()
+
+    days = (current_date - start).days
+
+    x = DATA_LEFT + (days / total_days) * DATA_WIDTH
+    y = CHART_TOP + ((high - a.close) / difference) * CHART_HEIGHT
+
+    points.append((x, y))
+
+all_points.append(points)
+
+screen.fill((230, 230, 230))
+
+# Graph background
+pygame.draw.rect(
+    screen,
+    (255, 255, 255),
+    (CHART_LEFT, CHART_TOP, CHART_WIDTH, CHART_HEIGHT)
+)
+
+# Draw price labels and grid lines
+for k in range(13):
+
+    Y = CHART_TOP + k * (CHART_HEIGHT / 12)
+
+    printer = k * (difference / 12)
+    placeHolder = str(round(high - printer, 2))
+
+    text = font.render(
+        placeHolder + " $", True, (0, 0, 0)
+    )
+
+    text_y = Y - text.get_height() / 2
+    text_x = 75 - text.get_width()
+
+    if k == 0:
+        text_y += 4
+
+    screen.blit(text, (int(text_x), int(text_y)))
+
+    pygame.draw.line(
+        screen,
+        (210, 210, 210),
+        (CHART_LEFT, Y),
+        (CHART_LEFT + CHART_WIDTH, Y),
+        1
+    )
+
+# Get the start of each month
+tick_dates = [start]
+
+current_month = date(start.year, start.month, 1)
+
+while current_month <= end:
+
+    if current_month > start:
+        tick_dates.append(current_month)
+
+    if current_month.month == 12:
+        current_month = date(current_month.year + 1, 1, 1)
+    else:
+        current_month = date(
+            current_month.year,
+            current_month.month + 1,
+            1
+        )
+
+# Draw dates and vertical lines
+for tick_date in tick_dates:
+
+    days = (tick_date - start).days
+
+    X = DATA_LEFT + (days / total_days) * DATA_WIDTH
+
+    date_label = tick_date.strftime("%b%y")
+
+    text = font.render(
+        date_label, True, (0, 0, 0)
+    )
+
+    label_x = X - text.get_width() / 2
+    label_x = max(
+        CHART_LEFT,
+        min(CHART_LEFT + CHART_WIDTH - text.get_width(), label_x)
+    )
+
+    screen.blit(text, (int(label_x), 520))
+
+    pygame.draw.line(
+        screen,
+        (210, 210, 210),
+        (X, CHART_TOP),
+        (X, CHART_TOP + CHART_HEIGHT),
+        1
+    )
+
+# Draw the stock graph
+for i in range(Num_of_Stocks):
+
+    points = all_points[i]
+    color = colors[i % len(colors)]
+
+    pygame.draw.lines(
+        screen,
+        color,
+        False,
+        points,
+        2
+    )
+
+    # Draw 5-day and 20-day averages
+    for period, average_color in [
+        (5, (255, 0, 0)),
+        (20, (0, 200, 0))
+    ]:
+
+        average_points = []
+
+        for j in range(0, len(points), period):
+
+            group = points[j:j + period]
+
+            x = sum(point[0] for point in group) / len(group)
+            y = sum(point[1] for point in group) / len(group)
+
+            average_points.append((x, y))
+
+        if len(average_points) >= 2:
+
+            average_points.insert(
+                0,
+                (points[0][0], average_points[0][1])
+            )
+
+            average_points.append(
+                (points[-1][0], average_points[-1][1])
+            )
+
+            pygame.draw.lines(
+                screen,
+                average_color,
+                False,
+                average_points,
+                3
+            )
+
+    # Mark the first and last points
+    for x, y in (points[0], points[-1]):
+        pygame.draw.circle(
+            screen,
+            (0, 0, 0),
+            (int(x), int(y)),
+            5
+        )
+
+# Graph outline
+pygame.draw.rect(
+    screen,
+    (190, 190, 190),
+    (CHART_LEFT, CHART_TOP, CHART_WIDTH, CHART_HEIGHT),
+    2
+)
+
+running = True
+
+pygame.draw.rect(
+    screen,
+    (190,190,190),
+    (820, 10, 660, 500),
+    4,)
+pygame.draw.rect(
+    screen,
+    (255,255,255),
+    (822, 12, 656, 496),
+)
+pygame.draw.line(
+    screen,
+    (190, 190, 190),
+    (822 + (656 / 3), 90),
+    (822 + (656 / 3), 510-1),
+    1
+)
+
+# Calculate stock statistics
+Start_Price = prices[0]
+End_Price = prices[-1]
+
+Highest_Price = max(prices)
+Lowest_Price = min(prices)
+
+Average_Price = statistics.mean(prices)
+Median_Price = statistics.median(prices)
+
+Price_Change = End_Price - Start_Price
+Total_Return = (Price_Change / Start_Price) * 100
+Price_Range = Highest_Price - Lowest_Price
+
+
+# Calculate moving averages
+def moving_average(days):
+    if len(prices) >= days:
+        return statistics.mean(prices[-days:])
+    return None
+
+
+MA_5 = moving_average(5)
+MA_20 = moving_average(20)
+MA_50 = moving_average(50)
+MA_100 = moving_average(100)
+MA_200 = moving_average(200)
+
+# Calculate daily returns
+daily_returns = []
+
+for i in range(1, len(prices)):
+    daily_return = (prices[i] - prices[i-1]) / prices[i-1]
+    daily_returns.append(daily_return)
+
+Average_Daily_Return = statistics.mean(daily_returns)
+Best_Day = max(daily_returns)
+Worst_Day = min(daily_returns)
+
+# Calculate volatility and Sharpe ratio
+Daily_Volatility = statistics.stdev(daily_returns)
+Annual_Volatility = Daily_Volatility * math.sqrt(252)
+
+Risk_Free_Rate = 0.04
+
+if Annual_Volatility != 0:
+    Sharpe_Ratio = (
+        Average_Daily_Return * 252 - Risk_Free_Rate
+    ) / Annual_Volatility
+else:
+    Sharpe_Ratio = 0
+
+
+# Format prices and percentages
+def money(value):
+    if value is None:
+        return "N/A"
+    return f"${value:,.2f}"
+
+
+def percent(value):
+    return f"{value:+.2f}%"
+
+
+# Draw the statistics box
+pygame.draw.rect(
+    screen,
+    (190, 190, 190),
+    (820, 10, 660, 500),
+    4
+)
+
+pygame.draw.rect(
+    screen,
+    (255, 255, 255),
+    (822, 12, 656, 496)
+)
+
+ticker_font = pygame.font.SysFont("arial", 60, bold=True)
+heading_font = pygame.font.SysFont("arial", 17, bold=True)
+label_font = pygame.font.SysFont("arial", 15)
+value_font = pygame.font.SysFont("arial", 19, bold=True)
+
+# Display the stock name
+text = ticker_font.render(ticker, True, (100, 100, 100))
+
+screen.blit(text, (
+    822 + (656 - text.get_width()) / 2,
+    12 + (78 - text.get_height()) / 2
+))
+
+pygame.draw.line(
+    screen,
+    (190, 190, 190),
+    (822, 90),
+    (1478, 90),
+    1
+)
+
+# Separate the columns
+for x in [1040, 1259]:
+    pygame.draw.line(
+        screen,
+        (190, 190, 190),
+        (x, 90),
+        (x, 509),
+        1
+    )
+
+# Data for each column
+columns = [
+    (
+        "STOCK PRICE",
+        835,
+        [
+            ("Starting Price", money(Start_Price)),
+            ("Ending Price", money(End_Price)),
+            ("Highest Close", money(Highest_Price)),
+            ("Lowest Close", money(Lowest_Price)),
+            ("Average Price", money(Average_Price)),
+            ("Median Price", money(Median_Price)),
+            ("Price Change", money(Price_Change)),
+            ("Total Return", percent(Total_Return))
+        ]
+    ),
+    (
+        "PRICE AVERAGES",
+        1053,
+        [
+            ("5-Day Average", money(MA_5)),
+            ("20-Day Average", money(MA_20)),
+            ("50-Day Average", money(MA_50)),
+            ("100-Day Average", money(MA_100)),
+            ("200-Day Average", money(MA_200)),
+            ("Price Range", money(Price_Range)),
+            ("Trading Days", str(len(prices)))
+        ]
+    ),
+    (
+        "RETURNS & RISK",
+        1272,
+        [
+            ("Avg Daily Return", percent(Average_Daily_Return * 100)),
+            ("Best Day", percent(Best_Day * 100)),
+            ("Worst Day", percent(Worst_Day * 100)),
+            ("Daily Volatility", f"{Daily_Volatility * 100:.2f}%"),
+            ("Annual Volatility", f"{Annual_Volatility * 100:.2f}%"),
+            ("Sharpe Ratio", f"{Sharpe_Ratio:.2f}"),
+            ("Risk-Free Rate", f"{Risk_Free_Rate * 100:.2f}%")
+        ]
+    )
+]
+
+# Display the statistics
+for heading, x, items in columns:
+
+    heading_text = heading_font.render(
+        heading, True, (60, 60, 60)
+    )
+    screen.blit(heading_text, (x, 105))
+
+    for i, (label, value) in enumerate(items):
+
+        y = 140 + i * 45
+
+        label_text = label_font.render(
+            label, True, (110, 110, 110)
+        )
+
+        value_text = value_font.render(
+            value, True, (30, 30, 30)
+        )
+
+        screen.blit(label_text, (x, y))
+        screen.blit(value_text, (x, y + 18))
+
+pygame.display.flip()
+
+ticker_font = pygame.font.SysFont("arial", 60, bold=True)
+text = ticker_font.render(ticker, True, (100, 100, 100))
+
+screen.blit(text, (
+    822 + (656 - text.get_width()) / 2,
+    12 + (78 - text.get_height()) / 2
+))
+
+pygame.display.flip()
+
+# Keep the window open
+while running:
+    for event in pygame.event.get():
+        if event.type == pygame.QUIT:
+            running = False
+
+pygame.quit()
