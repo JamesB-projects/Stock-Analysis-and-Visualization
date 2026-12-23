@@ -1,0 +1,596 @@
+"
+The program retrieves historical stock prices and generates an interactive chart with candlestick and line graph options. 
+Users can zoom, navigate across historical data, and switch between chart types to examine price movements in greater detail.
+"
+
+import pygame
+from datetime import date, datetime, timezone
+import math
+from massive import RESTClient
+
+pygame.init()
+
+info = pygame.display.Info()
+
+width = info.current_w
+height = info.current_h
+
+screen = pygame.display.set_mode(
+    (width, height), pygame.FULLSCREEN
+)
+
+clock = pygame.time.Clock()
+
+running = True
+
+client = RESTClient(api_key="Api Key")
+
+ticker = "NVDA"
+
+# Zoom and movement settings
+zoom = 1.0
+MIN_ZOOM = 1.0
+MAX_ZOOM = 50.0
+
+MOVE_SPEED = 900
+ZOOM_SPEED = 1.03
+
+Xmove = 0
+Ymove = 0
+
+# Graph settings
+graphRect = pygame.Rect(90, 40, width - 110, height - 100)
+
+font = pygame.font.SysFont("Arial", 16)
+titleFont = pygame.font.SysFont("Arial", 22)
+
+BACKGROUND_COLOR = (0, 0, 0)
+GRAPH_COLOR = (35, 35, 35)
+GRID_COLOR = (65, 65, 65)
+TEXT_COLOR = (220, 220, 220)
+
+
+# Get a date from n years ago
+def years_ago(d, n):
+    try:
+        return d.replace(year=d.year - n)
+    except ValueError:
+        return d.replace(year=d.year - n, day=28)
+
+
+# Set date ranges
+today = date.today()
+
+Test_end = today.isoformat()
+Test_Start = years_ago(today, 1).isoformat()
+Back_Test_Start = years_ago(today, 10).isoformat()
+
+
+# Get stock data
+try:
+    aggs = list(client.list_aggs(
+        ticker=ticker,
+        multiplier=1,
+        timespan="day",
+        from_=Back_Test_Start,
+        to=Test_end,
+        adjusted=True,
+        sort="asc",
+        limit=50000
+    ))
+
+except Exception as e:
+    pygame.quit()
+    raise SystemExit(f"Failed to fetch data: {e}")
+
+
+# Check for unusual candles
+for agg in aggs:
+
+    if agg.high > max(agg.open, agg.close) * 1.20:
+
+        candle_date = datetime.fromtimestamp(
+            agg.timestamp / 1000,
+            timezone.utc
+        ).date()
+
+        print(
+            "Unusual candle:", candle_date,
+            "Open:", agg.open,
+            "High:", agg.high,
+            "Low:", agg.low,
+            "Close:", agg.close
+        )
+
+
+Back_Test_Data = []
+Test_Data = []
+
+High_For_Back_Test_Data = float("-inf")
+High_For_Test_Data = float("-inf")
+
+Low_For_Back_Test_Data = float("inf")
+Low_For_Test_Data = float("inf")
+
+
+# Split the data
+for agg in aggs:
+
+    candle_date = datetime.fromtimestamp(
+        agg.timestamp / 1000,
+        timezone.utc
+    ).date().isoformat()
+
+    if candle_date < Test_Start:
+
+        Back_Test_Data.append(agg)
+
+        if agg.high > High_For_Back_Test_Data:
+            High_For_Back_Test_Data = agg.high
+
+        if agg.low < Low_For_Back_Test_Data:
+            Low_For_Back_Test_Data = agg.low
+
+    else:
+
+        Test_Data.append(agg)
+
+        if agg.high > High_For_Test_Data:
+            High_For_Test_Data = agg.high
+
+        if agg.low < Low_For_Test_Data:
+            Low_For_Test_Data = agg.low
+
+
+if not Back_Test_Data:
+    pygame.quit()
+    raise ValueError("No backtest data was received.")
+
+
+# Find the center of the graph
+middleIndex = (len(Back_Test_Data) - 1) / 2
+
+middlePrice = (
+    High_For_Back_Test_Data + Low_For_Back_Test_Data
+) / 2
+
+priceRange = max(
+    0.01,
+    High_For_Back_Test_Data - Low_For_Back_Test_Data
+)
+
+candles = True
+
+
+# Keep the graph in bounds
+def LimitMovement():
+    global Xmove, Ymove
+
+    maxX = ((graphRect.width - 20) * (zoom - 1)) / 2
+    maxY = ((graphRect.height - 20) * (zoom - 1)) / 2
+
+    Xmove = max(-maxX, min(Xmove, maxX))
+    Ymove = max(-maxY, min(Ymove, maxY))
+
+
+# Move the graph
+def Move(direction, dt):
+    global Xmove, Ymove
+
+    moveSpeed = MOVE_SPEED * dt
+
+    if direction == "LEFT":
+        Xmove += moveSpeed
+
+    if direction == "RIGHT":
+        Xmove -= moveSpeed
+
+    if direction == "UP":
+        Ymove += moveSpeed
+
+    if direction == "DOWN":
+        Ymove -= moveSpeed
+
+    LimitMovement()
+
+
+# Zoom in and out
+def View(direction, dt):
+    global zoom, Xmove, Ymove
+
+    oldZoom = zoom
+
+    factor = ZOOM_SPEED ** (dt * 60)
+
+    if direction == "IN":
+        zoom = min(zoom * factor, MAX_ZOOM)
+
+    if direction == "OUT":
+        zoom = max(zoom / factor, MIN_ZOOM)
+
+    ratio = zoom / oldZoom
+
+    Xmove *= ratio
+    Ymove *= ratio
+
+    LimitMovement()
+
+
+# Reset the view
+def ResetView():
+    global zoom, Xmove, Ymove
+
+    zoom = 1.0
+    Xmove = 0
+    Ymove = 0
+
+
+# Draw the grid and labels
+def DrawGrid(centerX, centerY, scaleX, scaleY):
+
+    visibleHigh = middlePrice + (
+        centerY - graphRect.top
+    ) / scaleY
+
+    visibleLow = middlePrice + (
+        centerY - graphRect.bottom
+    ) / scaleY
+
+    visibleRange = visibleHigh - visibleLow
+
+    # Space out price labels
+    rawStep = visibleRange / 10
+
+    magnitude = 10 ** math.floor(
+        math.log10(rawStep)
+    )
+
+    for multiplier in [1, 2, 5, 10]:
+
+        priceStep = magnitude * multiplier
+
+        if priceStep >= rawStep:
+            break
+
+    price = math.ceil(
+        visibleLow / priceStep
+    ) * priceStep
+
+    # Draw horizontal lines
+    while price <= visibleHigh:
+
+        y = int(
+            centerY - (price - middlePrice) * scaleY
+        )
+
+        pygame.draw.line(
+            screen,
+            GRID_COLOR,
+            (graphRect.left, y),
+            (graphRect.right, y),
+            1
+        )
+
+        screen.set_clip(None)
+
+        priceText = font.render(
+            f"${price:,.2f}",
+            True,
+            TEXT_COLOR
+        )
+
+        screen.blit(
+            priceText,
+            (
+                graphRect.left - priceText.get_width() - 8,
+                y - priceText.get_height() // 2
+            )
+        )
+
+        screen.set_clip(graphRect)
+
+        price += priceStep
+
+    firstIndex = max(
+        0,
+        math.ceil(
+            (graphRect.left - centerX) / scaleX
+            + middleIndex
+        )
+    )
+
+    lastIndex = min(
+        len(Back_Test_Data) - 1,
+        math.floor(
+            (graphRect.right - centerX) / scaleX
+            + middleIndex
+        )
+    )
+
+    dateStep = max(
+        1,
+        math.ceil(120 / scaleX)
+    )
+
+    startIndex = math.ceil(
+        firstIndex / dateStep
+    ) * dateStep
+
+    # Draw vertical lines
+    for index in range(
+        startIndex,
+        lastIndex + 1,
+        dateStep
+    ):
+
+        x = int(
+            centerX + (index - middleIndex) * scaleX
+        )
+
+        pygame.draw.line(
+            screen,
+            GRID_COLOR,
+            (x, graphRect.top),
+            (x, graphRect.bottom),
+            1
+        )
+
+        candleDate = datetime.fromtimestamp(
+            Back_Test_Data[index].timestamp / 1000,
+            timezone.utc
+        )
+
+        screen.set_clip(None)
+
+        dateText = font.render(
+            candleDate.strftime("%m/%d/%Y"),
+            True,
+            TEXT_COLOR
+        )
+
+        labelX = x - dateText.get_width() // 2
+
+        labelX = max(
+            0,
+            min(labelX, width - dateText.get_width())
+        )
+
+        screen.blit(
+            dateText,
+            (labelX, graphRect.bottom + 10)
+        )
+
+        screen.set_clip(graphRect)
+
+
+# Main loop
+dt = 1 / 60
+
+while running:
+
+    # Keyboard controls
+    for event in pygame.event.get():
+
+        if event.type == pygame.QUIT:
+            running = False
+
+        if event.type == pygame.KEYDOWN:
+
+            if event.key == pygame.K_r:
+                candles = not candles
+
+            if event.key == pygame.K_SPACE:
+                ResetView()
+
+            if event.key == pygame.K_q:
+                running = False
+
+    # Movement and zoom controls
+    keys = pygame.key.get_pressed()
+
+    if keys[pygame.K_LEFT]:
+        Move("LEFT", dt)
+
+    if keys[pygame.K_RIGHT]:
+        Move("RIGHT", dt)
+
+    if keys[pygame.K_UP]:
+        Move("UP", dt)
+
+    if keys[pygame.K_DOWN]:
+        Move("DOWN", dt)
+
+    if keys[pygame.K_w]:
+        View("IN", dt)
+
+    if keys[pygame.K_e]:
+        View("OUT", dt)
+
+    # Draw the background
+    screen.fill(BACKGROUND_COLOR)
+
+    pygame.draw.rect(
+        screen,
+        GRAPH_COLOR,
+        graphRect
+    )
+
+    screen.set_clip(graphRect)
+
+    centerX = graphRect.centerx + Xmove
+    centerY = graphRect.centery + Ymove
+
+    # Scale the graph
+    scaleX = (
+        (graphRect.width - 20) /
+        len(Back_Test_Data)
+    ) * zoom
+
+    scaleY = (
+        (graphRect.height - 20) /
+        priceRange
+    ) * zoom
+
+    DrawGrid(
+        centerX,
+        centerY,
+        scaleX,
+        scaleY
+    )
+
+    points = []
+
+    candle_width = max(
+        1,
+        int(scaleX * 0.8)
+    )
+
+    # Find visible candles
+    firstVisible = max(
+        0,
+        int(
+            (graphRect.left - centerX) / scaleX
+            + middleIndex
+        ) - 1
+    )
+
+    lastVisible = min(
+        len(Back_Test_Data),
+        int(
+            (graphRect.right - centerX) / scaleX
+            + middleIndex
+        ) + 2
+    )
+
+    # Draw the stock chart
+    for number in range(firstVisible, lastVisible):
+
+        candle = Back_Test_Data[number]
+
+        x = int(
+            centerX +
+            (number - middleIndex) * scaleX
+        )
+
+        closeY = int(
+            centerY -
+            (candle.close - middlePrice) * scaleY
+        )
+
+        # Candlestick chart
+        if candles:
+
+            openY = int(
+                centerY -
+                (candle.open - middlePrice) * scaleY
+            )
+
+            highY = int(
+                centerY -
+                (candle.high - middlePrice) * scaleY
+            )
+
+            lowY = int(
+                centerY -
+                (candle.low - middlePrice) * scaleY
+            )
+
+            if candle.close >= candle.open:
+                color = (0, 255, 0)
+            else:
+                color = (255, 0, 0)
+
+            # Draw the wick
+            pygame.draw.line(
+                screen,
+                color,
+                (x, highY),
+                (x, lowY),
+                1
+            )
+
+            # Draw the body
+            pygame.draw.rect(
+                screen,
+                color,
+                (
+                    x - candle_width // 2,
+                    min(openY, closeY),
+                    candle_width,
+                    max(1, abs(openY - closeY))
+                )
+            )
+
+        else:
+
+            points.append((x, closeY))
+
+    # Line chart
+    if not candles and len(points) > 1:
+
+        pygame.draw.lines(
+            screen,
+            (100, 255, 100),
+            False,
+            points,
+            2
+        )
+
+    screen.set_clip(None)
+
+    pygame.draw.rect(
+        screen,
+        TEXT_COLOR,
+        graphRect,
+        1
+    )
+
+    # Chart title
+    title = titleFont.render(
+        f"{ticker} | Daily | Zoom: {zoom:.2f}x",
+        True,
+        TEXT_COLOR
+    )
+
+    screen.blit(
+        title,
+        (graphRect.left, 8)
+    )
+
+    if candles:
+        graphType = "Candlestick"
+    else:
+        graphType = "Line"
+
+    typeText = font.render(
+        graphType,
+        True,
+        TEXT_COLOR
+    )
+
+    screen.blit(
+        typeText,
+        (
+            graphRect.right - typeText.get_width(),
+            12
+        )
+    )
+
+    # Show controls
+    controls = font.render(
+        "Arrows: Move | W/E: Zoom | R: Graph Type | "
+        "SPACE: Reset | Q: Quit",
+        True,
+        TEXT_COLOR
+    )
+
+    screen.blit(
+        controls,
+        (graphRect.left, height - 25)
+    )
+
+    pygame.display.flip()
+
+    dt = min(clock.tick(60) / 1000, 0.1)
+
+pygame.quit()
